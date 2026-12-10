@@ -1,0 +1,92 @@
+name: release flatpak
+
+# Builds the Flatpak for aarch64 (Linux phones) and x86_64 from the commit
+# the workflow is started on, and publishes both bundles as a release.
+# Start it by hand: Actions > release flatpak > Run workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (default: <app version>-<short commit>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - arch: x86_64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          # Ubuntu 24.04 keeps unprivileged user namespaces from bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+
+      - name: Build
+        run: |
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+              --install-deps-from=flathub --repo=repo \
+              build-dir flatpak/io.github.janbar.osmin.yml
+
+      - name: Bundle
+        run: |
+          version=$(sed -n 's/^set(APP_VERSION *"\(.*\)")/\1/p' CMakeLists.txt)
+          flatpak build-bundle \
+              --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+              repo "osmin-${version}-${{ matrix.arch }}.flatpak" io.github.janbar.osmin
+          ls -l osmin-*.flatpak
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: osmin-${{ matrix.arch }}
+          path: osmin-*.flatpak
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: bundles
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          version=$(sed -n 's/^set(APP_VERSION *"\(.*\)")/\1/p' CMakeLists.txt)
+          tag=${TAG_INPUT:-${version}-${GITHUB_SHA::7}}
+          ls -l bundles
+          gh release create "$tag" bundles/*.flatpak \
+              --target "$GITHUB_SHA" \
+              --title "osmin ${version} Flatpak (${GITHUB_SHA::7})" \
+              --notes "Flatpak bundles of osmin ${version}, built from ${GITHUB_SHA}.
+
+          Install: \`flatpak install --user osmin-${version}-aarch64.flatpak\` (phones) or the x86_64 one (PC). The runtime comes from Flathub.
+
+          The app keeps its data in \`~/osmin\` and fills \`~/osmin/resources\` at its first start."
