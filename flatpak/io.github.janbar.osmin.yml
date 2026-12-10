@@ -1,0 +1,56 @@
+# Flatpak of osmin.
+#
+# From the top of the checkout:
+#   git submodule update --init
+#   flatpak-builder --user --install --force-clean --install-deps-from=flathub \
+#       build-dir flatpak/io.github.janbar.osmin.yml
+# (add --disable-rofiles-fuse when it stops with "Failure spawning
+# rofiles-fuse", as it does inside a toolbox).
+#
+# osmin keeps everything in ~/osmin (maps, GPX, voices, resources) and fills
+# ~/osmin/resources itself at its first start, from the copy the build
+# installs in /app/share/osmin/resources. Nothing has to copy them for it.
+app-id: io.github.janbar.osmin
+runtime: org.kde.Platform
+runtime-version: '6.11'
+sdk: org.kde.Sdk
+command: osmin
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  # The app's data folder. ":create" matters: without it a ~/osmin that does
+  # not exist yet is not passed in, and the app then writes its resources
+  # into a home that only exists inside the sandbox, so they never show up.
+  - --filesystem=home/osmin:create
+  # position: geoclue directly, and ModemManager for GPS without geoclue
+  - --system-talk-name=org.freedesktop.GeoClue2
+  - --system-talk-name=org.freedesktop.ModemManager1
+  # sensors (compass) of Linux phones, through Qt's iio-sensor-proxy backend
+  - --system-talk-name=net.hadess.SensorProxy
+
+modules:
+  - name: osmin
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_SIMULATOR=OFF
+    post-install:
+      # fail the build when the resources are missing, not the app at start
+      - test -f /app/share/osmin/resources/world/basemap.pack
+      - test -f /app/share/osmin/resources/map-providers.json
+    sources:
+      # this checkout, with its libosmscout submodule (git submodule update
+      # --init), so that a release is built from exactly the tagged commit
+      - type: dir
+        path: ..
+        skip:
+          - build
+          - build-dir
+          - repo
+          - .flatpak-builder
