@@ -27,9 +27,36 @@ Service::Service(const QString& url, const QString& rootDir)
 {
   m_pollTimeout.start();
   // register the owned generic compass
-  m_compass = new BuiltInCompass(this);
   m_sensor = new BuiltInSensorPlugin();
   m_sensor->registerSensors();
+  // The generic compass computes the azimuth from the accelerometer and the
+  // magnetometer. Some platforms have no magnetometer backend but a compass
+  // of their own: Linux phones with iio-sensor-proxy, which only hands out
+  // the heading it has computed. Use that one there, the generic compass
+  // would never deliver a reading.
+#if QT_VERSION < 0x060000 //QT_VERSION_CHECK(6, 0, 0)
+  const QByteArray compassType(QCompass::type);
+  const bool hasRawSensors = !QSensor::sensorsForType(QMagnetometer::type).isEmpty()
+                          && !QSensor::sensorsForType(QAccelerometer::type).isEmpty();
+#else
+  const QByteArray compassType(QCompass::sensorType);
+  const bool hasRawSensors = !QSensor::sensorsForType(QMagnetometer::sensorType).isEmpty()
+                          && !QSensor::sensorsForType(QAccelerometer::sensorType).isEmpty();
+#endif
+  if (!hasRawSensors)
+  {
+    for (const QByteArray& identifier : QSensor::sensorsForType(compassType))
+    {
+      if (identifier == GenericCompass::id)
+        continue;
+      qInfo("No magnetometer: using the platform compass %s", identifier.constData());
+      m_compass = new QSensor(compassType, this);
+      m_compass->setIdentifier(identifier);
+      break;
+    }
+  }
+  if (!m_compass)
+    m_compass = new BuiltInCompass(this);
   // register the owned position source
   m_position = QGeoPositionInfoSource::createDefaultSource(this);
 }
